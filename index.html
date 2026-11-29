@@ -45,6 +45,7 @@
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
+body:not(.ready) :is(.ring,.health,.yearnav,.tabs,#heroMeta){display:none!important}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;min-height:100vh;color:var(--ink);font:14px/1.45 Manrope,system-ui,-apple-system,"Segoe UI",sans-serif;
   background:radial-gradient(700px 520px at 14% 88%,var(--bg-glow),transparent 70%),linear-gradient(105deg,var(--bg-a) 0%,var(--bg-a2) 22%,var(--bg-b) 46%,var(--bg-c) 78%);background-attachment:fixed}
@@ -490,7 +491,7 @@ function show(d, keepView) {
   data = d;
   if (!keepView) { year = null; fCat = fMonth = null; resetEntry(); }
   const seeded = seedSeries();
-  $('#empty').hidden = true; $('#app').hidden = false; $('#fab').hidden = false; $('#btnExport').hidden = false;
+  $('#empty').hidden = true; $('#app').hidden = false; $('#fab').hidden = false; $('#btnExport').hidden = false; document.body.classList.add('ready');
   render();
   return seeded;
 }
