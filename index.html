@@ -261,6 +261,8 @@ dialog::backdrop{background:rgba(15,26,43,.35);backdrop-filter:blur(3px)}
 dialog td{border:0;padding:3px 4px}
 dialog input{width:100%}
 .dlgfoot{display:flex;gap:8px;margin-top:14px}
+#cloudDlg .kv{flex-wrap:wrap}
+@media (max-width:760px){#cloudDlg .kv input{width:100%!important}}
 #empty{text-align:center;padding:56px 24px}
 #empty h2{font-size:22px;font-weight:600;margin:0}
 #empty p{color:var(--ink2);max-width:540px;margin:10px auto 22px}
@@ -358,6 +360,7 @@ dialog input{width:100%}
       <h2>Daten verbinden</h2>
       <p id="emptyText"></p>
       <button class="btn-dark" id="btnStart"></button>
+      <div style="margin-top:12px"><button class="btn-line" id="btnCloudStart">Mit automatischem Abgleich verbinden</button></div>
       <ol id="emptySteps"></ol>
     </div>
 
@@ -454,6 +457,24 @@ dialog input{width:100%}
     </main>
   </div>
 </div>
+
+<dialog id="cloudDlg"><form method="dialog" id="cloudForm" style="max-width:520px">
+  <h2 style="margin:0 0 6px;font-size:18px">Automatischer Abgleich</h2>
+  <p class="sub" style="margin:0 0 14px;font-size:13px">Handy und PC gleichen sich über dein privates GitHub-Repository ab – beim Öffnen, nach jeder Buchung und jede Minute. Ohne Internet wird später nachgeholt.</p>
+  <div class="kv"><span>Repository</span><input id="cRepo" style="width:62%" autocomplete="off" spellcheck="false"></div>
+  <div class="kv"><span>Zugangsschlüssel</span><input id="cToken" type="password" style="width:62%" autocomplete="off" spellcheck="false" placeholder="github_pat_…"></div>
+  <details style="margin-top:8px"><summary>So erstellst du den Zugangsschlüssel (einmalig, ca. 2 Min.)</summary>
+    <ol class="sub" style="font-size:13px;line-height:1.6;padding-left:18px">
+      <li>Auf <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com → Fine-grained token erstellen</a> anmelden.</li>
+      <li>Name z. B. «Familienfinanzen», Ablauf z. B. 1 Jahr.</li>
+      <li>Repository access: <b>Only select repositories</b> → <b>familienfinanzen-daten</b>.</li>
+      <li>Permissions → Repository permissions → <b>Contents: Read and write</b>.</li>
+      <li>«Generate token», Schlüssel kopieren und hier einfügen. Derselbe Schlüssel kann auf Handy und PC verwendet werden.</li>
+    </ol>
+  </details>
+  <div id="cMsg" class="sub" style="min-height:18px;margin-top:10px"></div>
+  <div class="dlgfoot"><button type="button" class="btn-line" id="cOff" hidden>Trennen</button><span class="spacer"></span><button type="button" class="btn-line" id="cCancel">Abbrechen</button><button class="btn-orange" id="cOk">Verbinden</button></div>
+</form></dialog>
 
 <button id="fab" hidden aria-label="Neuer Eintrag">+</button>
 <div id="tip"></div>
@@ -572,6 +593,8 @@ async function doSyncDir(first) {
   status(`${MAIN} · gespeichert ${new Date().toLocaleTimeString('de-CH', {hour:'2-digit', minute:'2-digit'})}`);
   banner(imported.length ? `${imported.length} Export${imported.length > 1 ? 'e' : ''} vom Handy übernommen (verschoben nach «Handy-Importe»).` : '');
   hero();
+  if (cloudOn() && !cloudState.busy) { $('#btnSync').hidden = false; cloudUi(); }
+  if (first) scheduleCloud(50);
 }
 
 /* ---------- Geräte-Modus (Handy) ---------- */
@@ -581,6 +604,7 @@ async function persistLocal() {
   showLocalState();
 }
 function showLocalState() {
+  if (cloudOn()) { cloudUi(); return; }
   $('#btnSync').innerHTML = $('#btnSync').innerHTML.replace(/<span class="badge">.*?<\/span>/, '') + (meta.changes ? `<span class="badge">${meta.changes}</span>` : '');
   $('#chipTitle').textContent = 'Dieses Gerät';
   status(meta.loaded ? `Datei geladen ${when(meta.loaded)}` + (meta.saved ? ` · gesichert ${when(meta.saved)}` : '') : 'Noch keine Datei geladen');
@@ -613,20 +637,103 @@ async function shareFile() {
 }
 function download(file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
 
+/* ---------- Automatischer Abgleich über privates GitHub-Repository ---------- */
+// Jedes Gerät hält seine Daten lokal (offline nutzbar) und gleicht sie mit der Datei im Repository ab:
+// holen → zusammenführen (mergeData) → falls nötig zurückschreiben. GitHub prüft per «sha», dass niemand
+// dazwischen geschrieben hat; sonst wird neu geholt und nochmals zusammengeführt.
+const CLOUD_REPO = 'stef2791-cyber/familienfinanzen-daten', CLOUD_PATH = 'familienfinanzen.json';
+let cloud = (() => { try { return JSON.parse(localStorage.getItem('ff-cloud')) || null; } catch (e) { return null; } })();
+const cloudOn = () => !!(cloud && cloud.token);
+let cloudState = {busy: false, last: null, error: null, again: false}, cloudTimer = null;
+const b64enc = s => { const b = new TextEncoder().encode(s); let o = ''; for (let i = 0; i < b.length; i += 0x8000) o += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(o); };
+const b64dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0)));
+async function ghApi(cfg, path, opts = {}) {
+  const r = await fetch('https://api.github.com/repos/' + cfg.repo + path, {method: opts.method || 'GET', cache: 'no-store',
+    headers: {Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opts.body ? {'Content-Type': 'application/json'} : {})},
+    body: opts.body ? JSON.stringify(opts.body) : undefined});
+  if (opts.allow404 && r.status === 404) return null;
+  if (!r.ok) { const e = new Error(r.status === 401 ? 'Zugangsschlüssel ungültig oder abgelaufen' : r.status === 403 || r.status === 404 ? 'Kein Zugriff auf das Repository – Schlüssel-Berechtigung prüfen' : r.status === 409 || r.status === 422 ? 'conflict' : 'GitHub antwortet nicht (' + r.status + ')'); e.status = r.status; throw e; }
+  return r.json();
+}
+function scheduleCloud(ms = 1200) { if (!cloudOn()) return; clearTimeout(cloudTimer); cloudTimer = setTimeout(cloudSync, ms); }
+async function cloudSync() {
+  if (!cloudOn()) return;
+  if (cloudState.busy) { cloudState.again = true; return; }
+  cloudState.busy = true; cloudUi();
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const res = await ghApi(cloud, '/contents/' + encodeURIComponent(CLOUD_PATH), {allow404: true});
+      const remote = res ? check(JSON.parse(b64dec(res.content))) : null;
+      if (!data && !remote) throw new Error('Im Repository liegt noch keine Datei.');
+      const merged = !data ? remote : remote ? mergeData(data, remote) : data;
+      if (!data || !same(merged, data)) {
+        const first = !data;
+        show(merged, !first);
+        if (first) { $('#btnLoad').hidden = MODE !== 'local'; }
+        if (MODE === 'dir' && dir) { pendingWrite = true; await syncDir(); }   // OneDrive-Datei am PC mitschreiben
+        else await idb.set('data', data);
+      }
+      if (remote && same(data, remote)) break;
+      try {
+        await ghApi(cloud, '/contents/' + encodeURIComponent(CLOUD_PATH), {method: 'PUT', body: {message: `Abgleich ${IS_MOBILE ? 'Handy' : 'PC'} ${new Date().toLocaleString('de-CH')}`, content: b64enc(JSON.stringify(data, null, 2)), ...(res ? {sha: res.sha} : {})}});
+        break;
+      } catch (e) { if (e.message !== 'conflict' || attempt >= 3) throw e; }
+    }
+    meta.changes = 0; await idb.set('meta', meta).catch(() => {}); await idb.set('data', data).catch(() => {});
+    cloudState.last = stamp(); cloudState.error = null;
+  } catch (e) { cloudState.error = (!navigator.onLine || e instanceof TypeError) ? 'offline' : e.message; }
+  cloudState.busy = false; cloudUi();
+  if (cloudState.again) { cloudState.again = false; cloudSync(); }
+}
+function cloudUi() {
+  const b = $('#btnSync');
+  if (!cloudOn()) { b.title = 'Änderungen als Datei sichern'; return; }
+  b.hidden = !data; b.title = 'Jetzt abgleichen';
+  b.innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 18a5 5 0 1 1 .8-9.9A6 6 0 0 1 19 10a4 4 0 0 1-1 8H7z"/>' + (cloudState.busy ? '<path d="M12 10v5M9.5 12.5 12 15l2.5-2.5"/>' : '') + '</svg>' + (cloudState.error && cloudState.error !== 'offline' ? '<span class="badge">!</span>' : '');
+  $('#btnLoad').hidden = true;
+  if (!data) return;
+  $('#chipTitle').textContent = MODE === 'dir' && dir ? (dir.name || 'Ordner') : 'Dieses Gerät';
+  status(cloudState.busy ? 'Gleicht ab …' : cloudState.error === 'offline' ? 'Offline – Abgleich folgt' : cloudState.error ? 'Abgleich fehlgeschlagen' : cloudState.last ? 'Abgeglichen ' + when(cloudState.last) : 'Automatischer Abgleich');
+  if (cloudState.error && cloudState.error !== 'offline') banner('Automatischer Abgleich fehlgeschlagen: ' + cloudState.error + '. Einstellungen über den Datenstatus links bzw. oben öffnen.');
+  else if (!$('#banner').textContent.startsWith('✓') && !/übernommen/.test($('#banner').textContent)) banner('');
+  hero();
+}
+function openCloudDlg() {
+  $('#cRepo').value = cloud?.repo || CLOUD_REPO; $('#cToken').value = ''; $('#cToken').placeholder = cloudOn() ? 'gespeichert – nur zum Ändern neu eingeben' : 'github_pat_…';
+  $('#cOff').hidden = !cloudOn(); $('#cMsg').textContent = ''; $('#cloudDlg').showModal();
+}
+$('#cCancel').onclick = () => $('#cloudDlg').close();
+$('#cOff').onclick = () => { if (!confirm('Automatischen Abgleich auf diesem Gerät ausschalten?\n\nDie Daten auf dem Gerät und im Repository bleiben erhalten.')) return;
+  cloud = null; try { localStorage.removeItem('ff-cloud'); } catch (e) {} $('#cloudDlg').close(); $('#btnSync').innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg>';
+  if (MODE === 'local') { $('#btnLoad').hidden = $('#btnSync').hidden = !data; showLocalState(); } else { $('#btnSync').hidden = true; banner(''); } if (data) hero(); };
+$('#cloudForm').onsubmit = async ev => { ev.preventDefault();
+  const cfg = {repo: $('#cRepo').value.trim() || CLOUD_REPO, token: $('#cToken').value.trim() || cloud?.token || ''};
+  if (!cfg.token) { $('#cMsg').textContent = 'Bitte den Zugangsschlüssel einfügen.'; return; }
+  $('#cMsg').textContent = 'Verbindung wird geprüft …'; $('#cOk').disabled = true;
+  try { await ghApi(cfg, ''); await ghApi(cfg, '/contents/' + encodeURIComponent(CLOUD_PATH), {allow404: true});
+    cloud = cfg; try { localStorage.setItem('ff-cloud', JSON.stringify(cfg)); } catch (e) {}
+    $('#cloudDlg').close(); await cloudSync();
+  } catch (e) { $('#cMsg').textContent = (e instanceof TypeError ? 'Keine Verbindung zu GitHub.' : e.message); }
+  $('#cOk').disabled = false; };
+$('#btnCloudStart').onclick = openCloudDlg;
+setInterval(() => { if (document.visibilityState === 'visible' && data) cloudSync(); }, 60000);
+addEventListener('online', () => { if (data) cloudSync(); });
+
 /* ---------- gemeinsam ---------- */
 function save() {
   if (MODE === 'dir' && dir) { pendingWrite = true; syncDir(); }
   else persistLocal().catch(e => banner('Konnte nicht im Gerätespeicher sichern: ' + e.message));
+  scheduleCloud();
 }
 function status(t) { $('#status').textContent = t; }
 function banner(msg) { const b = $('#banner'); b.hidden = !msg; b.textContent = msg || ''; }
 $('#btnExport').onclick = () => download(new File([JSON.stringify(data, null, 2)], MAIN, {type: 'application/json'}));
 $('#btnLoad').onclick = () => $('#filePick').click();
-$('#btnSync').onclick = shareFile;
+$('#btnSync').onclick = () => cloudOn() ? cloudSync() : shareFile();
 $('#filePick').onchange = ev => { const f = ev.target.files[0]; ev.target.value = ''; if (f) importFile(f); };
 $('#fab').onclick = () => { $('#sec-erfassen').scrollIntoView({behavior: 'smooth', block: 'start'}); setTimeout(() => $('#eBetrag').focus(), 300); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible' || !data) return;
-  if (MODE === 'dir' && dir) syncDir(); else if (MODE === 'local') showLocalState(); });
+  if (MODE === 'dir' && dir) syncDir().then(() => cloudSync()); else { if (MODE === 'local') showLocalState(); cloudSync(); } });
 /* ---------- Darstellung: System / Hell / Dunkel ---------- */
 const THEME_ICON = {system: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>', light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', dark: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>'};
 const THEME_NAME = {system: 'wie Gerät', light: 'Hell', dark: 'Dunkel'};
@@ -660,12 +767,15 @@ async function boot() {
         if (await h.queryPermission({mode: 'readwrite'}) === 'granted') { dir = h; await syncDir(true); return; }
         $('#btnStart').textContent = `Weiter mit Ordner ${h.name} →`; $('#btnStart').onclick = () => go().catch(connectDir); }
     } catch (e) {}
+    // ohne Ordner-Freigabe: mit dem letzten Stand dieses Browsers starten und automatisch abgleichen
+    if (cloudOn()) { try { const d = await idb.get('data'); if (d) show(check(d)); } catch (e) {} cloudSync(); }
   } else {
     $('#emptyText').innerHTML = `Lade einmal die Datei <b>${MAIN}</b> aus dem OneDrive-Ordner 1_Haushaltbudget. Die Daten bleiben danach auf diesem Gerät gespeichert – auch offline.`;
-    $('#emptySteps').innerHTML = '<li>Neue Einträge werden sofort auf dem Gerät gespeichert.</li><li>«Sichern» (Pfeil nach oben) schickt die Änderungen als Datei in den OneDrive-Ordner – der PC übernimmt sie beim nächsten Öffnen automatisch.</li><li>«Datei laden» (Pfeil nach unten) holt den neuesten Stand vom PC; eigene Einträge bleiben dabei erhalten.</li>';
+    $('#emptySteps').innerHTML = '<li><b>Empfohlen:</b> «Mit automatischem Abgleich verbinden» – dann gleichen sich Handy und PC selbständig ab.</li><li>Ohne Abgleich: «Sichern» (Pfeil nach oben) schickt Änderungen als Datei in den OneDrive-Ordner, «Datei laden» (Pfeil nach unten) holt den neuesten Stand.</li>';
     $('#btnStart').textContent = `${MAIN} laden →`; $('#btnStart').onclick = () => $('#filePick').click();
     try { const d = await idb.get('data'); meta = {...meta, ...(await idb.get('meta') || {})};
-      if (d) { show(check(d)); $('#btnLoad').hidden = $('#btnSync').hidden = false; showLocalState(); return; } } catch (e) {}
+      if (d) { show(check(d)); $('#btnLoad').hidden = $('#btnSync').hidden = false; showLocalState(); cloudSync(); return; } } catch (e) {}
+    if (cloudOn()) { cloudSync(); return; }
     if (location.hostname === 'localhost') { try { const r = await fetch(MAIN, {cache: 'no-store'}); if (r.ok) await importFile(new File([await r.text()], MAIN)); } catch (e) {} }
   }
 }
@@ -712,13 +822,17 @@ function hero() {
   <div class="core"><span>Ausgaben ${esc(year)}</span><b class="num">${chf0(total)}</b><span>CHF</span></div>`;
   // Status-Karte
   const P = data.wiederkehrend ? pending() : [];
-  const unsaved = MODE === 'local' && meta.changes > 0;
-  const okTag = unsaved ? `<span class="tag-orange">${meta.changes} ungesichert</span>` : `<span class="tag-lime">${MODE === 'dir' && dir ? 'Gespeichert' : 'Aktuell'}</span>`;
+  const on = cloudOn(), cs = cloudState;
+  const unsaved = !on && MODE === 'local' && meta.changes > 0;
+  const okTag = on ? (cs.error && cs.error !== 'offline' ? '<span class="tag-orange">Abgleich gestört</span>' : cs.error ? '<span class="tag-orange">Offline</span>' : '<span class="tag-lime">Synchron</span>')
+    : unsaved ? `<span class="tag-orange">${meta.changes} ungesichert</span>` : `<span class="tag-lime">${MODE === 'dir' && dir ? 'Gespeichert' : 'Aktuell'}</span>`;
   $('#health').innerHTML = `<div class="h">Datenstatus ${okTag}<span class="spacer"></span><span style="font-weight:400;opacity:.8" class="num">${data.journal.length}</span></div>
-    <div class="row"><span>Speicherort</span><span>${MODE === 'dir' ? esc(dir?.name || 'Ordner') + ' / ' + MAIN : 'Dieses Gerät'}</span></div>
+    <div class="row"><span>Abgleich</span><span><button class="link" id="goCloud">${on ? (cs.busy ? 'läuft …' : cs.last ? 'automatisch · ' + when(cs.last) : 'automatisch') : 'einrichten'}</button></span></div>
+    <div class="row"><span>${MODE === 'dir' ? 'OneDrive-Datei' : 'Speicherort'}</span><span>${MODE === 'dir' ? (dir ? (meta.saved ? 'gespeichert ' + when(meta.saved) : esc(dir.name || 'Ordner')) : '<button class="link" id="goDir">verbinden</button>') : 'Dieses Gerät'}</span></div>
     <div class="row"><span>Letzter Monat</span><span class="num">${last ? MON[+last.slice(5) - 1] + ' · ' + chf0(ms(last)) + ' CHF' : '–'}</span></div>
-    <div class="row"><span>Wiederkehrend</span><span>${P.length ? `<button class="link" id="goRec">${P.length} zur Freigabe</button>` : 'alles freigegeben'}</span></div>
-    <div class="row"><span>${MODE === 'dir' ? 'Gespeichert' : 'Datei geladen'}</span><span>${MODE === 'dir' ? (meta.saved ? when(meta.saved) : '–') : (meta.loaded ? when(meta.loaded) : '–')}</span></div>`;
+    <div class="row"><span>Wiederkehrend</span><span>${P.length ? `<button class="link" id="goRec">${P.length} zur Freigabe</button>` : 'alles freigegeben'}</span></div>`;
+  $('#goCloud').onclick = openCloudDlg;
+  $('#goDir') && ($('#goDir').onclick = connectDir);
   $('#goRec') && ($('#goRec').onclick = () => $('#sec-wiederkehrend').scrollIntoView({behavior: 'smooth'}));
   const d = new Date();
   $('#heroMeta').innerHTML = `${d.toLocaleDateString('de-CH', {weekday: 'short', day: 'numeric', month: 'short'})} · ${data.journal.length} Buchungen · ${months.length} Monate ${esc(year)}`;

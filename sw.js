@@ -1,6 +1,6 @@
 // Service Worker: hält die App offline verfügbar. Finanzdaten werden hier nie zwischengespeichert –
 // die liegen nur in der JSON-Datei bzw. im Speicher des Geräts.
-const CACHE = 'familienfinanzen-v2';
+const CACHE = 'familienfinanzen-v3';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const FONTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
